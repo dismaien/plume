@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,6 +16,9 @@ import (
 	"quill/pkg/binaries"
 	"quill/pkg/logger"
 )
+
+//go:embed py/mlx/repeats.py
+var mlxRepeatRecovery string
 
 // mlxWhisperPyprojectTOML is the inline pyproject.toml for the MLX Whisper UV project.
 const mlxWhisperPyprojectTOML = `[project]
@@ -308,7 +312,7 @@ func (m *MLXWhisperAdapter) Transcribe(ctx context.Context, input interfaces.Aud
 			env = append(env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		}
 	}
-	cmd.Env = append(env, "PYTHONUNBUFFERED=1")
+	cmd.Env = append(env, "PYTHONUNBUFFERED=1", "PLUME_DECODER_ARCHIVE="+procCtx.OutputDirectory)
 
 	logFile, err := os.OpenFile(filepath.Join(procCtx.OutputDirectory, "transcription.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
@@ -336,7 +340,11 @@ func (m *MLXWhisperAdapter) Transcribe(ctx context.Context, input interfaces.Aud
 
 	result.ProcessingTime = time.Since(startTime)
 	result.ModelUsed = modelName
-	result.Metadata = m.CreateDefaultMetadata(params)
+	metadata := m.CreateDefaultMetadata(params)
+	for key, value := range result.Metadata {
+		metadata[key] = value
+	}
+	result.Metadata = metadata
 
 	logger.Info("MLX Whisper transcription completed",
 		"segments", len(result.Segments),
@@ -392,6 +400,11 @@ func (m *MLXWhisperAdapter) buildTranscribeScript(audioPath, outputFile string, 
 	}
 	sb.WriteString(")\n")
 
+	if wordTimestamps && task != "translate" {
+		sb.WriteString(mlxRepeatRecovery)
+		sb.WriteString(fmt.Sprintf("\nrecover_result(result, %q, %q, os.environ.get('PLUME_DECODER_ARCHIVE'))\n", audioPath, hfModel))
+	}
+
 	// Convert mlx_whisper output to our standard JSON format
 	sb.WriteString(`
 segments = []
@@ -411,6 +424,7 @@ output = {
     "language": result.get("language", ""),
     "segments": segments,
     "word_segments": word_segments,
+    "recovered_windows": result.get("recovered_windows", 0),
 }
 `)
 	sb.WriteString(fmt.Sprintf("with open(%q, 'w') as f:\n    json.dump(output, f)\n", outputFile))
@@ -426,9 +440,10 @@ func (m *MLXWhisperAdapter) parseResult(outputFile string) (*interfaces.Transcri
 	}
 
 	var raw struct {
-		Text     string `json:"text"`
-		Language string `json:"language"`
-		Segments []struct {
+		Recovered int    `json:"recovered_windows"`
+		Text      string `json:"text"`
+		Language  string `json:"language"`
+		Segments  []struct {
 			Start float64 `json:"start"`
 			End   float64 `json:"end"`
 			Text  string  `json:"text"`
@@ -452,6 +467,9 @@ func (m *MLXWhisperAdapter) parseResult(outputFile string) (*interfaces.Transcri
 		WordSegments: make([]interfaces.TranscriptWord, len(raw.WordSegments)),
 	}
 
+	if raw.Recovered > 0 {
+		result.Metadata = map[string]string{"recovered_decoder_windows": strconv.Itoa(raw.Recovered)}
+	}
 	for i, seg := range raw.Segments {
 		result.Segments[i] = interfaces.TranscriptSegment{
 			Start: seg.Start,
