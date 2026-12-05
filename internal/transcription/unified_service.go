@@ -421,6 +421,7 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 						"segments", len(result.Segments))
 				}
 			}
+			removeDecoderRepeats(result)
 			transcriptResult = result
 			return nil
 		})
@@ -511,6 +512,8 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 				}
 			}
 		}
+
+		removeDecoderRepeats(transcriptResult)
 
 		// Perform diarization if requested and not already done by transcription.
 		// Diarization is best-effort — failure means no speaker labels but
