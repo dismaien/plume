@@ -212,3 +212,17 @@ func TestSmoothWordSpeakerBoundariesPreservesBackchannelAtPossibleBoundary(t *te
 		t.Fatalf("boundary backchannel speaker = %q, want speaker_0", got)
 	}
 }
+
+func TestSpeakerSplitWithOutOfOrderAlignment(t *testing.T) {
+	a, b := "A", "B"
+	words := []interfaces.TranscriptWord{
+		{Word: "that's", Start: 2, End: 2.3, Speaker: &a},
+		{Word: "uh", Start: 1, End: 1.2, Speaker: &a},
+		{Word: "yeah", Start: 1.2, End: 1.5, Speaker: &a},
+		{Word: "right", Start: 2.4, End: 3, Speaker: &b},
+	}
+	got := splitSegmentsAtWordSpeakerChanges([]interfaces.TranscriptSegment{{Start: 1, End: 3, Text: "that's uh yeah right"}}, words)
+	if len(got) != 2 || got[0].Start != 1 || got[0].End != 2.3 || got[0].Text != "that's uh yeah " || got[1].Text != "right" || *got[1].Speaker != b {
+		t.Fatalf("invalid speaker turns: %+v", got)
+	}
+}

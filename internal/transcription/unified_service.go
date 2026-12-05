@@ -1593,9 +1593,17 @@ func splitSegmentsAtWordSpeakerChanges(
 			if len(run.words) == 0 {
 				continue
 			}
+			// Alignment can move later words backwards in time. Keep spoken
+			// order and cover the entire turn, even when its last word ends
+			// before its first word starts. Reversed spans break wording checks.
+			start, end := run.words[0].Start, run.words[0].End
+			for _, word := range run.words[1:] {
+				start = min(start, word.Start)
+				end = max(end, word.End)
+			}
 			split := interfaces.TranscriptSegment{
-				Start:    run.words[0].Start,
-				End:      run.words[len(run.words)-1].End,
+				Start:    start,
+				End:      end,
 				Text:     segment.Text[boundaries[runIndex]:boundaries[runIndex+1]],
 				Language: segment.Language,
 			}
