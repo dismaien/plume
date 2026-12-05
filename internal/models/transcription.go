@@ -115,11 +115,13 @@ type WhisperXParams struct {
 	SpeakerEmbeddings bool   `json:"speaker_embeddings" gorm:"type:boolean;default:false"`
 
 	// Transcription quality settings
+	// Match SQLite’s spelling of whole-number REAL defaults. GORM compares
+	// the strings and otherwise rebuilds the entire jobs table on every launch.
 	Temperature                    float64 `json:"temperature" gorm:"type:real;default:0"`
 	BestOf                         int     `json:"best_of" gorm:"type:int;default:5"`
 	BeamSize                       int     `json:"beam_size" gorm:"type:int;default:5"`
-	Patience                       float64 `json:"patience" gorm:"type:real;default:1.0"`
-	LengthPenalty                  float64 `json:"length_penalty" gorm:"type:real;default:1.0"`
+	Patience                       float64 `json:"patience" gorm:"type:real;default:1"`
+	LengthPenalty                  float64 `json:"length_penalty" gorm:"type:real;default:1"`
 	SuppressTokens                 *string `json:"suppress_tokens,omitempty" gorm:"type:text"`
 	SuppressNumerals               bool    `json:"suppress_numerals" gorm:"type:boolean;default:false"`
 	InitialPrompt                  *string `json:"initial_prompt,omitempty" gorm:"type:text"`
@@ -127,7 +129,7 @@ type WhisperXParams struct {
 	Fp16                           bool    `json:"fp16" gorm:"type:boolean;default:true"`
 	TemperatureIncrementOnFallback float64 `json:"temperature_increment_on_fallback" gorm:"type:real;default:0.2"`
 	CompressionRatioThreshold      float64 `json:"compression_ratio_threshold" gorm:"type:real;default:2.4"`
-	LogprobThreshold               float64 `json:"logprob_threshold" gorm:"type:real;default:-1.0"`
+	LogprobThreshold               float64 `json:"logprob_threshold" gorm:"type:real;default:-1"`
 	NoSpeechThreshold              float64 `json:"no_speech_threshold" gorm:"type:real;default:0.6"`
 
 	// Output formatting
@@ -411,8 +413,8 @@ type MultiTrackFile struct {
 	FilePath           string    `json:"file_path" gorm:"type:text;not null"`         // Full path to audio file
 	TrackIndex         int       `json:"track_index" gorm:"type:int;not null"`        // Order of the track
 	Offset             float64   `json:"offset" gorm:"type:real;default:0"`           // Offset in seconds from .aup file
-	Gain               float64   `json:"gain" gorm:"type:real;default:1.0"`           // Gain value from .aup file
-	Pan                float64   `json:"pan" gorm:"type:real;default:0.0"`            // Pan value from .aup file (-1.0 to 1.0)
+	Gain               float64   `json:"gain" gorm:"type:real;default:1"`             // Gain value from .aup file
+	Pan                float64   `json:"pan" gorm:"type:real;default:0"`              // Pan value from .aup file (-1.0 to 1.0)
 	Mute               bool      `json:"mute" gorm:"type:boolean;default:false"`      // Whether track is muted
 	CreatedAt          time.Time `json:"created_at" gorm:"autoCreateTime"`
 	UpdatedAt          time.Time `json:"updated_at" gorm:"autoUpdateTime"`

@@ -7,7 +7,6 @@ import type { Readable } from "node:stream";
 
 const HEALTH_TIMEOUT_MS = 120_000;
 const HEALTH_POLL_INTERVAL_MS = 500;
-const STARTUP_LOG_UPDATE_MS = 1_000;
 const DEFAULT_WHISPERX_ZIP_URL = "https://github.com/m-bain/WhisperX/archive/refs/tags/v3.8.0.zip";
 const BUNDLED_WHISPERX_ZIP_RELATIVE_PATH = path.join("whisperx", "whisperx.zip");
 const BUNDLED_WHISPERX_ZIP_SHA_RELATIVE_PATH = path.join("whisperx", "whisperx.zip.sha256");
@@ -348,71 +347,10 @@ async function installBundledRuntimeSeed(): Promise<void> {
     return;
   }
 
+  if (mainWindow) await loadStartupScreen(mainWindow, "Setting up Plume", "Preparing transcription for first use. This can take a few minutes.");
   ensureDir(destinationRoot);
   await copyDirectoryContents(sourceRoot, destinationRoot);
-}
-
-function inferStartupStatus(logTail: string): { title: string; detail: string } {
-  const lines = logTail
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-
-  if (lines.length === 0) {
-    return {
-      title: "Starting Plume",
-      detail: "Preparing local services...",
-    };
-  }
-
-  const latest = lines[lines.length - 1];
-  const lowered = latest.toLowerCase();
-
-  if (lowered.includes("loading configuration")) {
-    return { title: "Loading Configuration", detail: latest };
-  }
-  if (lowered.includes("connecting to database")) {
-    return { title: "Preparing Database", detail: latest };
-  }
-  if (lowered.includes("setting up authentication")) {
-    return { title: "Setting Up Authentication", detail: latest };
-  }
-  if (lowered.includes("initializing transcription service") || lowered.includes("initializing unified transcription service")) {
-    return { title: "Initializing Transcription", detail: latest };
-  }
-  if (lowered.includes("preparing python environment")) {
-    return {
-      title: "Preparing AI Environment",
-      detail: "Downloading and preparing model runtime. First run can take several minutes.",
-    };
-  }
-  if (lowered.includes("downloading")) {
-    return { title: "Downloading Model Assets", detail: latest };
-  }
-  if (lowered.includes("installing")) {
-    return { title: "Installing Runtime Dependencies", detail: latest };
-  }
-  if (lowered.includes("starting http server")) {
-    return { title: "Starting Local Service", detail: latest };
-  }
-  if (lowered.includes("quill is ready")) {
-    return { title: "Launching App", detail: "Startup complete." };
-  }
-
-  return { title: "Starting Plume", detail: latest };
-}
-
-function getLogTail(pathToLog: string, maxLines = 80): string {
-  if (!fs.existsSync(pathToLog)) {
-    return "";
-  }
-  try {
-    const content = fs.readFileSync(pathToLog, "utf8");
-    const lines = content.split("\n");
-    return lines.slice(-maxLines).join("\n");
-  } catch {
-    return "";
-  }
+  if (mainWindow) await loadStartupScreen(mainWindow);
 }
 
 function renderStartupHtml(title: string, detail: string): string {
@@ -439,7 +377,8 @@ function renderStartupHtml(title: string, detail: string): string {
       color: #e6ecd8;
     }
     .card {
-      width: min(700px, 88vw);
+      box-sizing: border-box;
+      width: min(380px, 88vw);
       border-radius: 10px;
       padding: 34px 32px;
       background: rgba(13, 30, 21, 0.82);
@@ -475,11 +414,6 @@ function renderStartupHtml(title: string, detail: string): string {
       font-size: 14px;
       word-break: break-word;
     }
-    .hint {
-      margin-top: 22px;
-      font-size: 12px;
-      color: #94a080;
-    }
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
@@ -492,13 +426,12 @@ function renderStartupHtml(title: string, detail: string): string {
       <h1>${escapeHtml(title)}</h1>
     </div>
     <p>${escapeHtml(detail)}</p>
-    <p class="hint">Plume is preparing local AI models and services. First launch can take several minutes.</p>
   </section>
 </body>
 </html>`;
 }
 
-async function loadStartupScreen(window: BrowserWindow, title: string, detail: string): Promise<void> {
+async function loadStartupScreen(window: BrowserWindow, title = "Opening Plume", detail = "Loading your recordings…"): Promise<void> {
   const html = renderStartupHtml(title, detail);
   try {
     await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
@@ -676,7 +609,7 @@ async function stopBackend(): Promise<void> {
 async function boot(): Promise<void> {
   backendReady = false;
   mainWindow = createMainWindow();
-  await loadStartupScreen(mainWindow, "Starting Plume", "Preparing local services...");
+  await loadStartupScreen(mainWindow);
 
   if (app.isPackaged) {
     const missingTools = getMissingBundledTools();
@@ -684,40 +617,15 @@ async function boot(): Promise<void> {
       throw new Error(`Packaged tool bundle is incomplete. Missing: ${missingTools.join(", ")}`);
     }
 
-    await loadStartupScreen(mainWindow, "Installing Bundled Runtime", "Seeding packaged AI environments and model caches...");
     await installBundledRuntimeSeed();
-    await loadStartupScreen(mainWindow, "Starting Plume", "Preparing local services...");
   }
 
   const port = await getFreePort();
   backendUrl = `http://127.0.0.1:${port}`;
 
   startBackend(port);
-  const backendLogPath = getDataPaths().backendLogPath;
-  let lastStartupSignature = "";
-  let startupScreenEnabled = true;
-
-  const updateTimer = setInterval(() => {
-    if (!startupScreenEnabled || !mainWindow || mainWindow.isDestroyed()) {
-      return;
-    }
-    const tail = getLogTail(backendLogPath);
-    const { title, detail } = inferStartupStatus(tail);
-    const signature = `${title}::${detail}`;
-    if (signature === lastStartupSignature) {
-      return;
-    }
-    lastStartupSignature = signature;
-    void loadStartupScreen(mainWindow, title, detail);
-  }, STARTUP_LOG_UPDATE_MS);
-
-  try {
-    await waitForBackendHealthy(backendUrl);
-    backendReady = true;
-  } finally {
-    startupScreenEnabled = false;
-    clearInterval(updateTimer);
-  }
+  await waitForBackendHealthy(backendUrl);
+  backendReady = true;
 
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
@@ -755,9 +663,7 @@ app.on("activate", async () => {
   }
 
   mainWindow = createMainWindow();
-  const tail = getLogTail(getDataPaths().backendLogPath);
-  const { title, detail } = inferStartupStatus(tail);
-  await loadStartupScreen(mainWindow, title, detail);
+  await loadStartupScreen(mainWindow);
 });
 
 void app.whenReady()
