@@ -492,14 +492,11 @@ function startBackend(port: number): void {
   attachBackendLogs(childProcess);
 
   childProcess.on("error", (error) => {
-    if (isQuitting) {
-      return;
-    }
-    dialog.showErrorBox("Plume Backend Error", `Failed to start backend process:\n${error.message}`);
+    console.error("Plume backend process error", error);
   });
 
   childProcess.on("exit", (code, signal) => {
-    if (isQuitting) {
+    if (isQuitting || !backendReady) {
       return;
     }
 
@@ -518,9 +515,23 @@ async function waitForBackendHealthy(url: string): Promise<void> {
   const startedAt = Date.now();
   let lastError = "";
 
-  while (Date.now() - startedAt < HEALTH_TIMEOUT_MS) {
+  let showedFolderHint = false;
+  // A macOS folder prompt can suspend vault access until the user returns.
+  // Keep polling the same process, so answering it resumes startup directly.
+  while (!isQuitting && backendProcess && backendProcess.exitCode === null &&
+         backendProcess.signalCode === null && backendProcess.pid !== undefined) {
+    const elapsed = Date.now() - startedAt;
+    if (process.platform === "darwin") {
+      if (!showedFolderHint && elapsed >= 15_000 && mainWindow && !mainWindow.isDestroyed()) {
+        await loadStartupScreen(mainWindow, "Opening Plume",
+          "If macOS is asking for folder access, answer the prompt to continue. Your library will open automatically. If it stays here, quit and reopen Plume.");
+        showedFolderHint = true;
+      }
+    } else if (elapsed >= HEALTH_TIMEOUT_MS) {
+      break;
+    }
     try {
-      const response = await fetch(`${url}/health`, { cache: "no-store" });
+      const response = await fetch(`${url}/health`, { cache: "no-store", signal: AbortSignal.timeout(3000) });
       if (response.ok) {
         return;
       }
@@ -532,7 +543,7 @@ async function waitForBackendHealthy(url: string): Promise<void> {
     await sleep(HEALTH_POLL_INTERVAL_MS);
   }
 
-  throw new Error(`Backend did not become healthy within ${HEALTH_TIMEOUT_MS}ms. Last error: ${lastError}`);
+  throw new Error(`Backend did not become healthy. Last error: ${lastError}`);
 }
 
 function createMainWindow(): BrowserWindow {
@@ -587,7 +598,7 @@ async function stopBackend(): Promise<void> {
   backendProcess = null;
   backendReady = false;
 
-  if (processHandle.killed) {
+  if (processHandle.killed || processHandle.exitCode !== null || processHandle.signalCode !== null || !processHandle.pid) {
     return;
   }
 
@@ -672,18 +683,14 @@ void app.whenReady()
       registerDesktopIpcHandlers();
       await boot();
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const backendPath = resolveBackendBinaryPath();
+      if (isQuitting) return;
       const logPath = getDataPaths().backendLogPath;
-      const detail = [
-        message,
-        "",
-        `Backend binary path: ${backendPath}`,
-        `Backend logs: ${logPath}`,
-        "",
-        "Required runtime tools must also be available: uv, ffmpeg, ffprobe, yt-dlp, whisperx/whisperx.zip.",
-        "Packaged builds should include these under app resources/tools.",
-      ].join("\n");
+      try {
+        fs.appendFileSync(logPath, `\nStartup failed: ${String(error)}\n`);
+      } catch {
+        console.error("Plume startup failed", error);
+      }
+      const detail = "Try opening your library again. If the problem continues, check the Plume log at " + logPath;
 
       const buttonIndex = dialog.showMessageBoxSync({
         type: "error",
@@ -695,6 +702,8 @@ void app.whenReady()
         cancelId: 0,
       });
 
+      isQuitting = true;
+      await stopBackend();
       if (buttonIndex === 1) {
         app.relaunch();
         app.exit(0);

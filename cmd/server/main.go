@@ -207,15 +207,6 @@ func main() {
 	folderWatchService := folderwatch.NewService(cfg, watchedFolderRepo, jobRepo, userRepo, profileRepo, taskQueue)
 	voiceMemoSyncService := voicememos.NewService(cfg.DatabasePath)
 	skipStartupSyncManagers := strings.EqualFold(os.Getenv("QUILL_SKIP_STARTUP_SYNC_MANAGERS"), "true")
-	if !skipStartupSyncManagers {
-		if err := folderWatchService.Start(context.Background()); err != nil {
-			logger.Warn("Some auto-import folders failed to initialize", "error", err)
-		}
-		defer folderWatchService.Stop()
-	} else {
-		logger.Info("Skipping startup filesystem sync managers for this startup")
-	}
-
 	contactManager := contacts.NewManager(database.DB, contactRepo, cfg.WhisperXEnv)
 	contactManager.SetRetroactiveScanExtractor(api.BuildRetroactiveSpeakerExtractor(cfg.WhisperXEnv))
 	if !skipStartupSyncManagers {
@@ -332,6 +323,15 @@ func main() {
 	srv := &http.Server{
 		Addr:    cfg.Host + ":" + cfg.Port,
 		Handler: router,
+	}
+
+	// Restore optional import folders only after vault sync and completion hooks
+	// are ready. A folder permission prompt must not block the local library.
+	if !skipStartupSyncManagers {
+		folderWatchService.StartBackground(context.Background())
+		defer folderWatchService.Stop()
+	} else {
+		logger.Info("Skipping startup filesystem sync managers for this startup")
 	}
 
 	// Start server in a goroutine

@@ -15,6 +15,7 @@ import (
 	"quill/internal/database"
 	"quill/internal/models"
 	"quill/internal/repository"
+	"quill/pkg/logger"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/google/uuid"
@@ -68,6 +69,9 @@ type Service struct {
 	profileRepo repository.ProfileRepository
 	taskQueue   TaskQueue
 
+	// Serialize watcher changes separately so listing folders stays available
+	// while macOS asks for access to a configured directory.
+	changes  sync.Mutex
 	mu       sync.RWMutex
 	runners  map[uint]*folderRunner
 	statuses map[uint]runtimeStatus
@@ -114,6 +118,24 @@ func NewService(
 
 // Start restores all enabled folder watchers.
 func (s *Service) Start(ctx context.Context) error {
+	s.changes.Lock()
+	defer s.changes.Unlock()
+	return s.restore(ctx)
+}
+
+// StartBackground reserves the restore before accepting changes. Otherwise a
+// delayed permission response could re-enable a disabled or deleted watcher.
+func (s *Service) StartBackground(ctx context.Context) {
+	s.changes.Lock()
+	go func() {
+		defer s.changes.Unlock()
+		if err := s.restore(ctx); err != nil {
+			logger.Warn("Some auto-import folders failed to initialize", "error", err)
+		}
+	}()
+}
+
+func (s *Service) restore(ctx context.Context) error {
 	folders, err := s.folderRepo.FindEnabled(ctx)
 	if err != nil {
 		return err
@@ -134,6 +156,8 @@ func (s *Service) Start(ctx context.Context) error {
 
 // Stop gracefully shuts down all watchers.
 func (s *Service) Stop() {
+	s.changes.Lock()
+	defer s.changes.Unlock()
 	s.mu.Lock()
 	runners := make([]*folderRunner, 0, len(s.runners))
 	for _, runner := range s.runners {
@@ -184,6 +208,8 @@ func (s *Service) CreateUserFolder(
 	recursive bool,
 	enabled bool,
 ) (*FolderView, error) {
+	s.changes.Lock()
+	defer s.changes.Unlock()
 	normalizedPath, err := normalizeFolderPath(path)
 	if err != nil {
 		return nil, err
@@ -220,6 +246,8 @@ func (s *Service) CreateUserFolder(
 
 // SetUserFolderEnabled toggles an existing watched folder.
 func (s *Service) SetUserFolderEnabled(ctx context.Context, userID uint, folderID uint, enabled bool) (*FolderView, error) {
+	s.changes.Lock()
+	defer s.changes.Unlock()
 	folder, err := s.folderRepo.FindByUserAndID(ctx, userID, folderID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrFolderNotFound
@@ -252,6 +280,8 @@ func (s *Service) SetUserFolderEnabled(ctx context.Context, userID uint, folderI
 
 // DeleteUserFolder removes a watched folder for a user.
 func (s *Service) DeleteUserFolder(ctx context.Context, userID uint, folderID uint) error {
+	s.changes.Lock()
+	defer s.changes.Unlock()
 	_, err := s.folderRepo.FindByUserAndID(ctx, userID, folderID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrFolderNotFound

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"quill/internal/config"
 	"quill/internal/database"
@@ -97,5 +98,54 @@ func TestImportFileAssignsActiveVaultImmediately(t *testing.T) {
 func TestIsWatchableAudioFileIncludesAppleQuickTimeAudio(t *testing.T) {
 	if !isWatchableAudioFile("voice-memo.qta") {
 		t.Fatal("expected .qta files to be watchable")
+	}
+}
+
+type waitingFolders struct {
+	repository.WatchedFolderRepository
+	entered, allow chan struct{}
+}
+
+func (r waitingFolders) FindEnabled(context.Context) ([]models.WatchedFolder, error) {
+	close(r.entered)
+	<-r.allow
+	return nil, nil
+}
+func (r waitingFolders) FindByUser(context.Context, uint) ([]models.WatchedFolder, error) {
+	return []models.WatchedFolder{{ID: 1, Enabled: true}}, nil
+}
+
+func TestFolderRestoreDoesNotBlockLibraryReads(t *testing.T) {
+	r := waitingFolders{entered: make(chan struct{}), allow: make(chan struct{})}
+	s := NewService(nil, r, nil, nil, nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { s.StartBackground(ctx); close(done) }()
+	defer func() { close(r.allow); s.Stop() }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("startup blocked on folder access")
+	}
+	select {
+	case <-r.entered:
+	case <-ctx.Done():
+		t.Fatal("restore never started")
+	}
+	if s.changes.TryLock() {
+		s.changes.Unlock()
+		t.Fatal("folder mutations could race restore")
+	}
+	go func() {
+		views, err := s.ListUserFolders(ctx, 1)
+		if err != nil || len(views) != 1 || views[0].Active {
+			t.Errorf("pending folder status %v, %v", views, err)
+		}
+		cancel()
+	}()
+	<-ctx.Done()
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatal("listing blocked on folder access")
 	}
 }
