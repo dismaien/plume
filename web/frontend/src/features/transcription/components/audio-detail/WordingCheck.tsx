@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { possibleRepeat } from './wording-repeats';
 import { PassageReview } from './PassageReview';
 import { getReviewPassages } from './passage-review';
 import type { WordingReport, Transcript } from '../../hooks/useAudioDetail';
@@ -12,7 +13,10 @@ export function WordingCheck({ report, transcript, audioId, onListen, onEdit }: 
     onEdit: (time: number) => void;
 }) {
     const [index, setIndex] = useState(0);
-    const differences = report.differences ?? [];
+    const differences = useMemo(() => (report.differences ?? [])
+        .map(item => ({ ...item, repeat: possibleRepeat(item.original, item.alternative) }))
+        .sort((a, b) => Number(b.repeat) - Number(a.repeat)), [report.differences]);
+    const repeats = differences.filter(item => item.repeat).length;
     const position = Math.min(index, differences.length - 1);
     const passage = differences[position];
     const [editingTime, setEditingTime] = useState<number | null>(null);
@@ -50,9 +54,12 @@ export function WordingCheck({ report, transcript, audioId, onListen, onEdit }: 
     return <div className={style}>
         {!!report.incomplete && <p>{report.incomplete} {report.incomplete === 1 ? 'excerpt exceeded' : 'excerpts exceeded'} the second pass length limit.</p>}
         {passage ? <details className="rounded-lg border p-3">
-            <summary className="cursor-pointer font-medium">Wording check · {differences.length} {differences.length === 1 ? 'difference' : 'differences'}</summary>
+            <summary className="cursor-pointer font-medium">Wording check · {differences.length} {differences.length === 1 ? 'difference' : 'differences'}
+                {repeats > 0 && ` · ${repeats} possible repeat${repeats === 1 ? '' : 's'} shown first`}
+            </summary>
             <div className="mt-3 space-y-2">
                 <p className="text-xs">Passage {position + 1} of {differences.length} · {Math.floor(passage.target / 60)}:{String(Math.floor(passage.target % 60)).padStart(2, '0')}</p>
+                {passage.repeat && <p>The first pass repeats words that the second heard differently. Listen before changing a reply.</p>}
                 <p><strong>First pass</strong><br />{passage.original || 'No words in this passage.'}</p>
                 <p><strong>Second pass</strong><br />{passage.alternative || 'No words in this passage.'}</p>
                 <div className="flex flex-wrap gap-2">

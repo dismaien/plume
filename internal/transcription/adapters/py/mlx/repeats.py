@@ -31,7 +31,37 @@ def loop_phrase(group):
     return None
 
 
-def reading(segments, duration, phrase):
+def collapsed_run(group):
+    """Catch loops inside a segment, including a single word repeated dozens of times."""
+    words = [w for s in group for w in s.get("words", [])]
+    if len(words) < 20 or sum(w.get("start") is not None and w["start"] == w.get("end") for w in words) < 8:
+        return None
+    seq = [tuple(tokens(w.get("word", ""))) for w in words]
+    # Bound work on malformed output. Inspect only a dominant consecutive
+    # run, and require collapsed timing inside that run, not in a neighbour.
+    for width in range(1, min(24, len(seq) // 4) + 1):
+        streak = 0
+        for i in range(width, len(seq)):
+            streak = streak + 1 if seq[i] == seq[i - width] else 0
+            if streak < 3 * width or (i + 1 < len(seq) and seq[i + 1] == seq[i + 1-width]):
+                continue
+            start = i + 1 - streak - width
+            run = words[start:i + 1]
+            if len(run) < 20 or 2 * len(run) < len(words):
+                continue
+            if 4 * sum(w.get("start") is not None and w["start"] == w.get("end") for w in run) < len(run):
+                continue
+            phrase = tuple(itertools.chain.from_iterable(seq[start:start + width]))
+            if phrase:
+                return phrase
+    return None
+
+
+def occurrences(text, phrase):
+    return sum(tuple(text[i:i + len(phrase)]) == phrase for i in range(len(text)))
+
+
+def reading(segments, duration, phrase, *, run=False):
     words = [w for s in segments for w in s.get("words", [])]
     if not words or any(not s.get("words") for s in segments if s["text"].strip()):
         return []
@@ -42,20 +72,22 @@ def reading(segments, duration, phrase):
     text = tokens(" ".join(s["text"] for s in segments))
     if len(set(text)) < 10 or len(text) > 7 * duration:
         return []
-    if sum(tuple(text[i:i+len(phrase)]) == phrase for i in range(len(text))) > 1:
+    if occurrences(text, phrase) > (8 if run and len(phrase) <= 2 else 1):
         return []
-    if loop_phrase(segments):
+    if loop_phrase(segments) or collapsed_run(segments):
         return []
     return text
 
 
-def retains_replies(group, replacement):
+def retains_replies(group, replacement, run=None):
     # A quiet one-word turn can disappear even when two long readings agree.
     # Require distinct short turns to survive in order, including repeated yeses.
     short = [tokens(s["text"]) for s in group]
     cursor = 0
     for turn in short:
         if not 1 <= len(turn) <= 4:
+            continue
+        if run and tuple(turn) == run and short.count(turn) >= 4:
             continue
         # A multiword refrain interleaved with the main loop can itself be
         # decoder output. Keep at least one occurrence of that refrain.
@@ -78,17 +110,27 @@ def recover_windows(segments, retry):
     for seek, rows in itertools.groupby(segments, lambda s: s.get("seek")):
         group = list(rows)
         phrase = loop_phrase(group) if seek is not None else None
+        run = collapsed_run(group) if seek is not None and not phrase else None
+        phrase = phrase or run
         start, end = group[0]["start"], group[-1]["end"]
         if not phrase or not 4 <= end - start <= 30 or not math.isfinite(start + end):
             out.extend(group)
             continue
         try:
             primary, check = retry(start, end)
-            a = reading(primary, end - start, phrase)
-            b = reading(check, end - start, phrase)
+            a = reading(primary, end - start, phrase, run=bool(run))
+            b = reading(check, end - start, phrase, run=bool(run))
+            # Real emphasis can survive a runaway loop ("no, no, no").
+            # Require agreement that the short phrase was actually heard,
+            # and keep the complete timed reading, including its repetitions.
+            if run and len(run) <= 2:
+                left, right = occurrences(a, run), occurrences(b, run)
+                if not min(left, right) or abs(left - right) > 2:
+                    out.extend(group)
+                    continue
             # Both readings must independently recover substantially the same
             # wording. Never concatenate them, or infer a speaker here.
-            if (not a or not b or not retains_replies(group, a)
+            if (not a or not b or not retains_replies(group, a, run)
                     or difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() < 0.72):
                 out.extend(group)
                 continue

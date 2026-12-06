@@ -54,6 +54,32 @@ class RetryTest(unittest.TestCase):
             self.assertEqual(repeats.recover_windows(self.loop, retry), (self.loop, []))
             retry.assert_not_called()
 
+    def test_single_segment_loop_recovers_words_and_keeps_emphasis(self):
+        original = [segment("Really, " * 80, 10, 18, flat=True)]
+        fresh = [segment("Really, really, I think that was the only thing I could do.", 0, 8)]
+        result, saved = repeats.recover_windows(original, lambda *_: (fresh, copy.deepcopy(fresh)))
+        self.assertEqual(saved, [original])
+        self.assertEqual(result[0]["text"].lower().count("really"), 2)
+        self.assertEqual(result[0]["start"], 10)
+
+    def test_run_preserves_interjections_and_rejects_conflicting_counts(self):
+        original = [segment("Yeah.", 10, 10.3), segment("No, " * 68, 10.4, 18, flat=True)]
+        fresh = [segment("No, no, I know what that is too. It is a different thing.", 0, 8)]
+        self.assertEqual(repeats.recover_windows(original, lambda *_: (fresh, fresh)), (original, []))
+        fresh[0]["text"] = "Yeah. " + fresh[0]["text"]
+        other = copy.deepcopy(fresh)
+        other[0]["text"] = "No, " * 5 + other[0]["text"]
+        self.assertEqual(repeats.recover_windows(original, lambda *_: (fresh, other)), (original, []))
+
+    def test_run_across_segments_requires_collapsed_timing_in_the_repeat(self):
+        chorus = [segment("There we go again today.", i, i+1) for i in range(5)]
+        noise = segment("A separate bit of unrelated speech with bad timing.", 5, 5.1, flat=True)
+        self.assertIsNone(repeats.collapsed_run(chorus + [noise]))
+        for row in chorus:
+            for word in row["words"]:
+                word["end"] = word["start"]
+        self.assertEqual(repeats.collapsed_run(chorus), ("there", "we", "go", "again", "today"))
+
     def test_disagreement_missing_audio_and_another_loop_keep_original(self):
         other = [segment("This is a completely different reading with no common words at all.", 0, 8)]
         for retry in [lambda *_: (self.fresh, other), lambda *_: ([], []),
